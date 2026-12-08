@@ -17,12 +17,18 @@ package org.springframework.data.web;
 
 import static org.assertj.core.api.Assertions.*;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
+import org.springframework.core.SpringProperties;
 import org.springframework.core.convert.support.DefaultConversionService;
+import org.springframework.data.projection.TargetAware;
 import org.springframework.data.web.ProjectingJackson2HttpMessageConverterUnitTests.SampleInterface;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.ServletWebRequest;
 
 /**
  * Unit tests for {@link ProxyingHandlerMethodArgumentResolver}.
@@ -72,10 +78,73 @@ public class ProxyingHandlerMethodArgumentResolverUnitTests {
 		assertThat(resolver.supportsParameter(parameter)).isFalse();
 	}
 
+	@Test // GH-3495
+	void bindsCollectionElementsWithinDefaultLimit() throws Exception {
+
+		var request = new MockHttpServletRequest();
+		request.addParameter("names[1023]", "Spring");
+
+		assertThat(bindNames(resolver, request)).hasSize(1024);
+	}
+
+	@Test // GH-3495
+	void doesNotBindCollectionElementsBeyondDefaultLimit() throws Exception {
+
+		var request = new MockHttpServletRequest();
+		request.addParameter("names[1024]", "Spring");
+		request.addParameter("names[" + (Integer.MAX_VALUE - 1) + "]", "Spring");
+
+		assertThat(bindNames(resolver, request)).isEmpty();
+	}
+
+	@Test // GH-3495
+	void considersCollectionLimitConfiguredViaSpringProperties() throws Exception {
+
+		ProxyingHandlerMethodArgumentResolver customized;
+
+		try {
+			SpringProperties.setProperty(ProxyingHandlerMethodArgumentResolver.COLLECTION_SIZE_LIMIT_PARAM, "2048");
+			customized = new ProxyingHandlerMethodArgumentResolver(() -> new DefaultConversionService(), true);
+		} finally {
+			SpringProperties.setProperty(ProxyingHandlerMethodArgumentResolver.COLLECTION_SIZE_LIMIT_PARAM, null);
+		}
+
+		var request = new MockHttpServletRequest();
+		request.addParameter("names[2000]", "Spring");
+
+		assertThat(bindNames(customized, request)).hasSize(2001);
+
+		var exceeding = new MockHttpServletRequest();
+		exceeding.addParameter("names[2048]", "Spring");
+
+		assertThat(bindNames(customized, exceeding)).isEmpty();
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Collection<?> bindNames(ProxyingHandlerMethodArgumentResolver resolver,
+			MockHttpServletRequest request) throws Exception {
+
+		var method = Controller.class.getMethod("with", WithCollection.class);
+		var parameter = new MethodParameter(method, 0);
+
+		var result = resolver.createAttribute("param", parameter, null, new ServletWebRequest(request));
+
+		assertThat(result).isInstanceOf(TargetAware.class);
+
+		var target = (Map<String, Object>) ((TargetAware) result).getTarget();
+
+		return (Collection<?>) target.get("names");
+	}
+
 	@ProjectedPayload
 	interface AnnotatedInterface {}
 
 	interface UnannotatedInterface {}
+
+	@ProjectedPayload
+	interface WithCollection {
+		List<String> getNames();
+	}
 
 	interface Controller {
 
@@ -86,5 +155,7 @@ public class ProxyingHandlerMethodArgumentResolverUnitTests {
 		void with(SampleInterface param);
 
 		void with(List<Object> param);
+
+		void with(WithCollection param);
 	}
 }
