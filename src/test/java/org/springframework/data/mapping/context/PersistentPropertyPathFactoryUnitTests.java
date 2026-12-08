@@ -32,6 +32,7 @@ import org.springframework.data.mapping.context.PersistentPropertyPathFactory.Ty
 import org.springframework.data.mapping.model.BasicPersistentEntity;
 import org.springframework.data.util.TypeInformation;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.util.ConcurrentLruCache;
 import org.springframework.util.StringUtils;
 
 /**
@@ -95,8 +96,30 @@ class PersistentPropertyPathFactoryUnitTests {
 		assertThatExceptionOfType(InvalidPersistentPropertyPath.class)//
 				.isThrownBy(() -> factory.from(PersonSample.class, "persons.firstname"));
 
-		Map<TypeAndPath, ?> propertyPaths = (Map<TypeAndPath, ?>) ReflectionTestUtils.getField(factory, "propertyPaths");
-		assertThat(propertyPaths).containsKey(TypeAndPath.of(TypeInformation.of(PersonSample.class), "persons.firstname"));
+		ConcurrentLruCache<TypeAndPath, ?> propertyPaths = (ConcurrentLruCache<TypeAndPath, ?>) ReflectionTestUtils.getField(factory, "propertyPaths");
+		assertThat(propertyPaths.contains(TypeAndPath.of(TypeInformation.of(PersonSample.class), "persons.firstname"))).isTrue();
+	}
+
+	@Test // GH-3493, CVE-2026-41716
+	@SuppressWarnings("unchecked")
+	void boundsCacheOfFailingPropertyPathLookups() {
+
+		for (int i = 0; i < 2_000; i++) {
+
+			String attackerSupplied = "persons.attackerSupplied" + i;
+
+			assertThatExceptionOfType(InvalidPersistentPropertyPath.class)//
+					.isThrownBy(() -> factory.from(PersonSample.class, attackerSupplied));
+		}
+
+		ConcurrentLruCache<TypeAndPath, ?> propertyPaths = (ConcurrentLruCache<TypeAndPath, ?>) ReflectionTestUtils
+				.getField(factory, "propertyPaths");
+
+		assertThat(propertyPaths.size()).isLessThanOrEqualTo(propertyPaths.capacity());
+		assertThat(propertyPaths.contains(TypeAndPath.of(TypeInformation.of(PersonSample.class), "persons.attackerSupplied0")))
+				.isFalse();
+		assertThat(propertyPaths.contains(TypeAndPath.of(TypeInformation.of(PersonSample.class), "persons.attackerSupplied1999")))
+				.isTrue();
 	}
 
 	@Test // DATACMNS-1275

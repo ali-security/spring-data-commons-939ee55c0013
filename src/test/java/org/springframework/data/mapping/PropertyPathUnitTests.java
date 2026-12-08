@@ -25,7 +25,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.data.util.Lazy;
 import org.springframework.data.util.TypeInformation;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * Unit tests for {@link PropertyPath}.
@@ -452,6 +454,32 @@ class PropertyPathUnitTests {
 	@Test // DATACMNS-1304
 	void detectsNestedSingleCharacterProperty() {
 		assertThat(from("category_B", Product.class).toDotPath()).isEqualTo("category.b");
+	}
+
+	@Test // GH-3492, CVE-2026-41716
+	void doesNotRetainUnresolvablePropertyNamesOnOwningType() {
+
+		TypeInformation<Foo> type = TypeInformation.of(Foo.class);
+
+		assertThat(from("userName", type).toDotPath()).isEqualTo("userName");
+
+		for (int i = 0; i < 1_000; i++) {
+
+			String attackerSupplied = "attackerSupplied" + i;
+
+			assertThatExceptionOfType(PropertyReferenceException.class)
+					.isThrownBy(() -> from(attackerSupplied, type));
+		}
+
+		Object fields = ReflectionTestUtils.getField(type, "fields");
+		@SuppressWarnings("unchecked")
+		Map<String, ?> retained = (Map<String, ?>) (fields instanceof Lazy<?> lazy ? lazy.get() : fields);
+
+		assertThat(retained).doesNotContainKey("attackerSupplied0") //
+				.doesNotContainKey("AttackerSupplied0") //
+				.doesNotContainKey("attackerSupplied999");
+		assertThat(retained.keySet()).noneMatch(it -> it.toLowerCase().startsWith("attacker"));
+		assertThat(retained).containsKey("userName");
 	}
 
 	private class Foo {
